@@ -1,0 +1,10 @@
+Local changes to upstream IKAOPM (see UPSTREAM_COMMIT.txt), made to fit the
+GW1NSR-4C block-RAM budget (EMPU 8 KB SRAM = 4 BSRAM + resampler 1 BSRAM):
+
+1. IKAOPM_pg.v   pg_submdl_fnumrom.o_DATA: syn_romstyle = "logic"
+                 (48-entry table no longer occupies a whole pROM BSRAM)
+2. IKAOPM_eg.v   u_cyc13r_cyc40r_attenlevel_sr uses primitive_sr_ff (10 x 28 FFs)
+                 instead of primitive_sr (was inferred as one SDPB)
+3. IKAOPM_primitives.v  new module primitive_sr_ff (syn_srlstyle = "registers")
+
+Functionally identical; only the implementation style changes.

@@ -1,0 +1,36 @@
+# third-party sources (cloned separately) and downloaded tools
+/ext/
+/tools/*
+!/tools/gen_*.js
+/zadig-*.exe
+
+# experiments, logs, backups
+/scratch/
+/flash_*.log
+*.bak
+*.bak[0-9]*
+
+# FPGA build outputs: keep only the bitstream that is flashed
+/fpga/build.log
+/fpga/impl/*
+!/fpga/impl/pnr/
+/fpga/impl/pnr/*
+!/fpga/impl/pnr/tangnano4k_mdx.fs
+
+# Keil build outputs: keep only the firmware image that is flashed
+/fw/keil/Objects/*
+!/fw/keil/Objects/mdx_player.bin
+/fw/keil/Listings/
+/fw/keil/build.log
+/fw/keil/*.uvguix.*
+/fw/keil/*.uvoptx
+/fw/keil/JLinkLog.txt
+
+# Gowin EMPU IP: generated locally with the Gowin IP Core Generator
+# (redistribution of the encrypted netlist is not ours to grant); see fpga/empu/README.md
+/fpga/empu/*
+!/fpga/empu/config.v
+!/fpga/empu/README.md
+
+# synthesis reports contain local paths
+/fpga/backup_fm_only/*.rpt.txt
