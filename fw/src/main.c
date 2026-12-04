@@ -842,7 +842,7 @@ int main(void)
     pcm_enable(1);
     delay_ms(20);           /* ring full, FIFO fed */
     pcm_underruns();        /* baseline */
-    pcm_tone(150);
+    pcm_tone(2000, 1000, 200);   /* "pi-po" */
 
     int total = 0;
     num_songs = 0;

@@ -41,7 +41,8 @@ void pcm_set_pan(int ch, int pan);
 void pcm_set_boost(int x);
 int  pcm_get_boost(void);  /* 0 off, 1 left, 2 right, 3 both */
 
-void pcm_tone(uint32_t ms);         /* 880 Hz test tone through the PCM path */
+/* two-note test tone through the PCM path: hz1 for ms, then hz2 for ms */
+void pcm_tone(uint32_t hz1, uint32_t hz2, uint32_t ms);
 
 /* HyperRAM read that is safe while rendering runs (interrupts off; keep it short). */
 void pcm_mem_read(uint32_t addr, void *buf, uint32_t len);

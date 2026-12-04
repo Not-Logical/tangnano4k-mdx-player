@@ -33,7 +33,8 @@ static pcm_ch_t ch_tab[PCM_CHANNELS];
 static uint32_t ring[RING_SIZE];
 static volatile uint32_t ring_rd, ring_wr;   /* rd: SysTick, wr: PendSV */
 static volatile int enabled;
-static volatile uint32_t tone_left;
+static volatile uint32_t tone_left, tone_half;   /* samples left, length of note 2 */
+static uint32_t tone_step1, tone_step2;
 static volatile int32_t boost = PCM_BOOST_DEFAULT;     /* output gain of the PCM mix */
 static uint32_t tone_ph;
 static uint32_t mem_bytes;                  /* benchmark statistics */
@@ -195,7 +196,7 @@ static void render(uint32_t pos, uint32_t n)
             int32_t r = (acc_r[k] * b) >> MIX_SHIFT;
             if (tone_left) {
                 tone_left--;
-                tone_ph += 3691u;                   /* 880 Hz at 15.625 kHz, 16-bit phase */
+                tone_ph += tone_left >= tone_half ? tone_step1 : tone_step2;   /* 16-bit phase */
                 int32_t t = (int32_t)(tone_ph & 0x7FFFu);
                 if (tone_ph & 0x8000u) t = 0x7FFF - t;
                 t = (t - 0x4000) >> 2;              /* triangle, +-4096 */
@@ -308,9 +309,13 @@ void pcm_set_pan(int ch, int pan)
         ch_tab[ch].pan = (uint8_t)(pan & 3);
 }
 
-void pcm_tone(uint32_t ms)
+void pcm_tone(uint32_t hz1, uint32_t hz2, uint32_t ms)
 {
-    tone_left = ms * 125u / 8u;         /* 15.625 samples per ms */
+    tone_left = 0;
+    tone_step1 = hz1 * 65536u / 15625u;   /* phase step at 15.625 kHz */
+    tone_step2 = hz2 * 65536u / 15625u;
+    tone_half = ms * 125u / 8u;         /* 15.625 samples per ms */
+    tone_left = tone_half * 2u;
 }
 
 void pcm_mem_read(uint32_t addr, void *buf, uint32_t len)
