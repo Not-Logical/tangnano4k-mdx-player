@@ -14,6 +14,7 @@ static uint8_t oled_addr = 0x3Cu;   /* 0x3D is tried too (address jumper) */
 #define OLED_COL_OFFSET 2       /* 0 if the image is shifted 2 pixels to the left */
 #endif
 
+uint8_t oled_rowbuf[128];
 static int present;                     /* 0: no display, all drawing is skipped */
 static void (*yield_fn)(void);          /* called after every transfer (sequencer) */
 static int fails;
@@ -135,4 +136,12 @@ void oled_power(int on)
 {
     uint8_t c = on ? 0xAF : 0xAE;
     cmds(&c, 1);
+}
+
+void oled_draw_cols(int x, int row, const uint8_t *cols, int n)
+{
+    if (!present || row < 0 || row >= OLED_ROWS)
+        return;
+    goto_xy(x, row);
+    xfer(CTRL_DATA, cols, (uint32_t)n);
 }

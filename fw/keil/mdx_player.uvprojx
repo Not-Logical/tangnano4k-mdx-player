@@ -331,6 +331,7 @@
             <File><FileName>i2c.c</FileName><FileType>1</FileType><FilePath>..\src\i2c.c</FilePath></File>
             <File><FileName>oled.c</FileName><FileType>1</FileType><FilePath>..\src\oled.c</FilePath></File>
             <File><FileName>font6x8.c</FileName><FileType>1</FileType><FilePath>..\src\font6x8.c</FilePath></File>
+            <File><FileName>kfont.c</FileName><FileType>1</FileType><FilePath>..\src\kfont.c</FilePath></File>
             <File><FileName>sd.c</FileName><FileType>1</FileType><FilePath>..\src\sd.c</FilePath></File>
             <File><FileName>diskio.c</FileName><FileType>1</FileType><FilePath>..\src\diskio.c</FilePath></File>
           </Files>

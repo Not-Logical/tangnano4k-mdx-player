@@ -46,5 +46,10 @@ uint32_t mdx_unknown_cmds(void);        /* number of unknown commands skipped */
 
 /* Raw title (Shift_JIS) streamed to a callback, e.g. the UART. */
 void mdx_title_raw(void (*put)(char c));
+/* level meter: peak 1..8 of the last key-on per voice (FM 0-7, PCM 8-15),
+ * bit masks of held keys and of key-ons since the previous call */
+void     mdx_meter(uint8_t *peak, uint32_t *keys, uint32_t *hits);
+uint32_t mdx_title_len(void);           /* bytes of the Shift_JIS title, 0 if no song */
+int      mdx_title_byte(uint32_t k);    /* title byte k */
 
 #endif

@@ -144,18 +144,3 @@ uint32_t hram_test(uint32_t len)
     return err;
 }
 
-void hram_bench(void)
-{
-    static uint32_t tmp[8];
-    uint32_t t0 = cycles_now();
-    for (uint32_t a = 0; a < 1024u; a += sizeof tmp)
-        hram_read(a, tmp, sizeof tmp);
-    uint32_t t1 = cycles_now();
-    uart_puts("  hram_read 32x32 B: ");
-    uart_putdec((int32_t)(t1 - t0));
-    uart_puts(" cyc = ");
-    uart_putdec((int32_t)((t1 - t0) / 1024u));
-    uart_puts(" cyc/byte (wlat ");
-    uart_putdec((int32_t)cur_wlat);
-    uart_puts(")\n");
-}

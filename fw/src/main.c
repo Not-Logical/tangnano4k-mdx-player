@@ -17,12 +17,14 @@
  *   OLED: SH1106 128x64 (1.3 inch module)
  *
  * OLED (21 x 8 characters), playing:     selecting:
- *   0  MDX 003/120     PLAY              SEL 003/012 folder
- *   1  file name (2 rows)                item name ("name/" = folder)
- *   3  title, ASCII part only (2 rows)   -
+ *   0  MDX 003/120     PLAY              SEL 003/012
+ *   1  /playing folder                   /shown folder
+ *   2  file name                         item name ("name/" = folder)
+ *   3  title, 16-px Shift_JIS font       -
+ *      (2 rows, scrolls sideways; ASCII part only without FONT16.FNT)
  *   5  T216 L1/2      01:23              (same)
  *   6  PDX name / messages               key help
- *   7  playing folder                    playing folder
+ *   7  level meter: FM 1-8 | PCM 1-8 (same on both screens)
  *
  * The previous hardware bring-up program is kept in src/hwtest.c.
  */
@@ -39,6 +41,7 @@
 #include "pdx.h"
 #include "encoder.h"
 #include "i2c.h"
+#include "kfont.h"
 #include "ff.h"
 
 #define KEY_S1      (1u << 0)
@@ -58,6 +61,7 @@ static int   num_songs;         /* *.MDX in play_dir */
 static int   cur_song;
 static int   playing;
 static int   paused;            /* sequencer frozen, DAC muted, PCM render off */
+static int   meter_drawn;       /* 0: redraw the level meter at the next update */
 static uint32_t pause_sample;
 static int   atten = 1;
 
@@ -279,22 +283,24 @@ static void show_status(int force)
     oled_puts(0, 5, line);
 }
 
-static void show_folder(void)
+static void show_folder(const char *name)
 {
     char line[OLED_COLS + 2];
     char *p = put_str(line, "/");
-    copy_str(p, play_dir_name, OLED_COLS - 1);
-    oled_clear_row(7);
-    oled_puts(0, 7, line);
+    copy_str(p, name, OLED_COLS - 1);
+    oled_clear_row(1);
+    oled_puts(0, 1, line);
 }
 
 static void show_song(void)
 {
     show_header();
-    oled_puts2(1, num_songs ? song_name : "no *.MDX on the card");
+    show_folder(play_dir_name);
+    oled_clear_row(2);
+    oled_puts(0, 2, num_songs ? song_name : "no *.MDX on the card");
     oled_puts2(3, "");
     oled_clear_row(6);
-    show_folder();
+    meter_drawn = 0;
 }
 
 static int pdx_result;              /* enum pdx_err of the current song */
@@ -317,6 +323,94 @@ static void show_pdx(void)
 static void set_ctrl(void)
 {
     OPM_CTRL = OPM_CTRL_ATT(atten) | (playing ? OPM_CTRL_LED : 0u) | (paused ? OPM_CTRL_MUTE : 0u);
+}
+
+/* Title on rows 3-4: Shift_JIS with the 16-px font when FONT16.FNT was
+ * loaded (a title wider than the screen scrolls sideways), else its ASCII
+ * part on two text rows. */
+#define TITLE_STEP_PX    4
+#define TITLE_STEP_MS    100u
+#define TITLE_HOLD_MS    2000u      /* pause at both ends */
+static uint32_t title_w, title_x, title_ms;
+
+static void show_title(int reset)
+{
+    if (!kfont_ok() || !mdx_title_len()) {
+        if (reset)
+            oled_puts2(3, mdx_title_ascii());
+        return;
+    }
+    if (reset) {
+        title_w = kfont_width(mdx_title_len(), mdx_title_byte);
+        title_x = 0;
+        title_ms = millis();
+        kfont_draw(3, 0, mdx_title_len(), mdx_title_byte);
+        return;
+    }
+    if (title_w <= KFONT_VIEW_PX)
+        return;
+    uint32_t end = title_w - KFONT_VIEW_PX;
+    uint32_t wait = (title_x == 0 || title_x == end) ? TITLE_HOLD_MS : TITLE_STEP_MS;
+    if ((uint32_t)(millis() - title_ms) < wait)
+        return;
+    title_ms = millis();
+    if (title_x == end)
+        title_x = 0;
+    else if ((title_x += TITLE_STEP_PX) > end)
+        title_x = end;
+    kfont_draw(3, title_x, mdx_title_len(), mdx_title_byte);
+}
+
+/* Bottom row: one 8-px slot per voice (FM 0-7, then PCM 8-15). A key-on
+ * jumps to its level, a held key sinks to half of it, a released one to 0.
+ * The bottom pixel row is always lit so the 16 slots stay visible. */
+#define METER_MS    60u
+static uint8_t  meter_lvl[16];
+static uint32_t meter_ms;
+
+static void meter_update(void)
+{
+    static uint8_t div;
+    uint8_t peak[16];
+    uint32_t keys, hits;
+    int changed = !meter_drawn;
+
+    if ((uint32_t)(millis() - meter_ms) < METER_MS)
+        return;
+    meter_ms = millis();
+    if (playing) {
+        mdx_meter(peak, &keys, &hits);
+        div++;
+        for (int i = 0; i < 16; i++) {
+            uint8_t v = meter_lvl[i];
+            if (hits & (1u << i))
+                v = peak[i];
+            else if (keys & (1u << i)) {
+                if (v > (peak[i] + 1) / 2 && (div & 3) == 0)
+                    v--;                    /* held: slow fall to half */
+            } else if (v)
+                v--;                        /* released: fall to 0 */
+            if (v != meter_lvl[i]) {
+                meter_lvl[i] = v;
+                changed = 1;
+            }
+        }
+    } else if (!paused) {                   /* stopped: empty meter */
+        for (int i = 0; i < 16; i++) {
+            if (meter_lvl[i]) changed = 1;
+            meter_lvl[i] = 0;
+        }
+    }
+    if (!changed)
+        return;
+    for (int i = 0; i < 16; i++) {
+        uint8_t m = (uint8_t)((0xFF00u >> meter_lvl[i]) | 0x80u);   /* bar grows up from bit 7 */
+        uint8_t *p = oled_rowbuf + i * 8;
+        for (int x = 0; x < 6; x++) p[x] = m;
+        p[6] = p[7] = 0;
+    }
+    oled_draw_cols(0, 7, oled_rowbuf, 128);
+    meter_drawn = 1;
 }
 
 /*------------------------------------------------------------------------
@@ -420,7 +514,7 @@ static void start(void)
     uart_puts(mdx_pdx_name()[0] ? mdx_pdx_name() : "(none)");
     uart_puts("\n");
 
-    oled_puts2(3, mdx_title_ascii());
+    show_title(1);
     pdx_result = PDX_OK;
     if (mdx_pdx_name()[0]) {
         oled_clear_row(6);
@@ -482,11 +576,10 @@ static void show_browse(void)
     char *p = put_str(line, "SEL ");
     p = put_dec(p, (uint32_t)(num_items ? sel_item + 1 : 0), 3);
     p = put_str(p, "/");
-    p = put_dec(p, (uint32_t)num_items, 3);
-    p = put_str(p, " ");
-    copy_str(p, view_dir[0] ? view_dir_name : "/", OLED_COLS);
+    put_dec(p, (uint32_t)num_items, 3);
     oled_clear_row(0);
-    oled_puts(0, 0, line);          /* clipped at the right edge */
+    oled_puts(0, 0, line);
+    show_folder(view_dir_name);
 
     if (ok) {
         p = line;
@@ -495,9 +588,11 @@ static void show_browse(void)
             while (*p) p++;
             put_str(p, "/");
         }
-        oled_puts2(1, line);
+        oled_clear_row(2);
+        oled_puts(0, 2, line);      /* clipped at the right edge */
     } else {
-        oled_puts2(1, "(empty)");
+        oled_clear_row(2);
+        oled_puts(0, 2, "(empty)");
     }
     oled_puts2(3, "");
 
@@ -507,7 +602,7 @@ static void show_browse(void)
     oled_clear_row(6);
     oled_puts(0, 6, line);
     show_status(1);
-    show_folder();
+    meter_drawn = 0;
 }
 
 /* Enters selection mode; in the playing folder the playing song is selected. */
@@ -531,8 +626,8 @@ static void end_browse(void)
     browsing = 0;
     load_song(cur_song);
     show_song();
-    if (playing) {
-        oled_puts2(3, mdx_title_ascii());
+    if (playing || paused) {
+        show_title(1);
         show_pdx();
     }
     show_status(1);
@@ -735,17 +830,15 @@ int main(void)
     }
     set_ctrl();
 
-    /* ADPCM mixer: measure the cost once, then start the PCM path and beep
-     * through it (verifies the FPGA PCM FIFO + mixer on the hardware). */
+    /* HyperRAM self-test, then start the PCM path and beep through it
+     * (verifies the FPGA PCM FIFO + mixer on the hardware). */
     if (hram_init() >= 0) {
         uint32_t e = hram_test(64u * 1024u);
         uart_puts("HRAM: 64 KB test, errors ");
         uart_putdec((int32_t)e);
         uart_puts("\n");
-        hram_bench();
     }
     pcm_init();
-    pcm_bench();
     pcm_enable(1);
     delay_ms(20);           /* ring full, FIFO fed */
     pcm_underruns();        /* baseline */
@@ -759,6 +852,8 @@ int main(void)
         show_msg("FAT mount error");
     } else {
         total = find_songs();
+        int fr = kfont_load();
+        uart_puts(fr == 0 ? "font: FONT16.FNT loaded\n" : fr == -1 ? "font: no FONT16.FNT (ASCII titles)\n" : "font: FONT16.FNT broken\n");
     }
     set_view_dir(play_dir, play_dir_name);
 
@@ -813,6 +908,10 @@ int main(void)
             }
             show_status(0);
         }
+
+        if ((playing || paused) && !browsing)
+            show_title(0);          /* scrolls long titles */
+        meter_update();
 
         browse((int)enc_read());
         if (browsing && (uint32_t)(millis() - browse_ms) >= BROWSE_TIMEOUT_MS)

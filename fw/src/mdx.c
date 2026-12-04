@@ -5,6 +5,7 @@
 #include "ff.h"
 #include "pcm.h"
 #include "pdx.h"
+#include "hram.h"
 
 /*------------------------------------------------------------------------
  * File access: per-track window buffers
@@ -18,7 +19,8 @@ typedef struct {
 } win_t;
 
 static FIL      fil;
-static int      file_open;
+static int      file_open;      /* a song is loaded */
+static int      in_hram;        /* the whole file is in the HyperRAM (SD file closed) */
 static uint32_t file_size;
 static int      io_err;
 
@@ -26,6 +28,15 @@ static int win_fill(win_t *w, uint32_t ofs)
 {
     UINT br = 0;
     w->len = 0;
+    if (in_hram) {                  /* normal case: no card access while playing */
+        uint32_t n = ofs < file_size ? file_size - ofs : 0;
+        if (n > WIN_SIZE)
+            n = WIN_SIZE;
+        pcm_mem_read(MDX_HRAM_BASE + ofs, w->buf, n);
+        w->base = ofs;
+        w->len = n;
+        return n ? 0 : -1;
+    }
     if (f_lseek(&fil, ofs) != FR_OK || f_read(&fil, w->buf, WIN_SIZE, &br) != FR_OK) {
         io_err = 1;
         return -1;
@@ -342,14 +353,40 @@ static void end_track(track_t *t)
     check_ended();
 }
 
+/* level meter: peak (1..8) of the last key-on and the keys held, per voice */
+static uint8_t  meter_peak[16];
+static uint16_t meter_keys, meter_hits;
+
+static void meter_on(int ch, int att)
+{
+    int lvl = 8 - att / 5;          /* opm attenuation 0..42 -> 8..0 */
+    if (lvl < 1) lvl = 1;
+    if (lvl > 8) lvl = 8;
+    meter_peak[ch] = (uint8_t)lvl;
+    meter_keys |= (uint16_t)(1u << ch);
+    meter_hits |= (uint16_t)(1u << ch);
+}
+
+void mdx_meter(uint8_t *peak, uint32_t *keys, uint32_t *hits)
+{
+    for (int i = 0; i < 16; i++)
+        peak[i] = meter_peak[i];
+    *keys = meter_keys;
+    *hits = meter_hits;
+    meter_hits = 0;
+}
+
 static void note_on(int ch)
 {
     track_t *t = &trk[ch];
     if (ch >= 8) {                  /* ADPCM: note number = PDX sample number */
         uint32_t a, l;
         if (t->note >= 0 && pdx_sample(t->note, &a, &l))
+        {
             pcm_keyon(ch - 8, a, l, t->adpcm_freq,
                       adpcm_volume(t->opm_volume + fade_value), t->pan);
+            meter_on(ch, t->opm_volume + fade_value);
+        }
         return;
     }
     if (!t->has_voice)
@@ -377,6 +414,7 @@ static void note_on(int ch)
             lfo_start(&t->alfo);
     }
     opm_write_force(0x08, (uint8_t)(((t->v_mask & 0x0F) << 3) | ch));
+    meter_on(ch, t->opm_volume + fade_value);
 }
 
 static void note_off(int ch)
@@ -394,6 +432,7 @@ static void note_off(int ch)
     } else {
         pcm_keyoff(ch - 8);         /* as mdxtools: key-off stops the sample */
     }
+    meter_keys &= (uint16_t)~(1u << ch);
     t->note = -1;
 }
 
@@ -766,6 +805,26 @@ int mdx_open(const char *path)
     file_open = 1;
     file_size = (uint32_t)f_size(&fil);
 
+    /* Copy the whole file to the HyperRAM, then read only from there: the
+     * card is bit-banged and many tracks reading at once (song start)
+     * used to stall the sequencer. Larger files fall back to streaming. */
+    in_hram = 0;
+    if (file_size <= MDX_HRAM_MAX) {
+        uint8_t tmp[64];
+        uint32_t a = 0;
+        while (a < file_size) {
+            UINT br = 0;
+            if (f_read(&fil, tmp, sizeof tmp, &br) != FR_OK || br == 0) {
+                io_err = 1;
+                goto io_fail;
+            }
+            pcm_mem_write(MDX_HRAM_BASE + a, tmp, br);
+            a += br;
+        }
+        f_close(&fil);
+        in_hram = 1;
+    }
+
     /* Title: Shift_JIS text terminated by CR LF EOF (0x0D 0x0A 0x1A). */
     uint32_t limit = file_size < 4096u ? file_size : 4096u;
     uint8_t a = 0, b = 0, c;
@@ -908,11 +967,14 @@ fmt_fail:
 void mdx_close(void)
 {
     if (file_open) {
-        f_close(&fil);
+        if (!in_hram)
+            f_close(&fil);
         file_open = 0;
+        in_hram = 0;
         opm_init_regs();            /* silence everything */
     }
     pcm_all_off();
+    meter_keys = 0;
     ended = 1;
 }
 
@@ -961,4 +1023,14 @@ void mdx_title_raw(void (*put)(char c))
         return;
     for (uint32_t k = 0; k < title_len; k++)
         put((char)win_rd8(&hdr, k));
+}
+
+uint32_t mdx_title_len(void)
+{
+    return file_open ? title_len : 0;
+}
+
+int mdx_title_byte(uint32_t k)
+{
+    return win_rd8(&hdr, k);
 }

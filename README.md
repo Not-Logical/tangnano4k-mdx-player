@@ -9,8 +9,9 @@ FM 音源は FPGA 上の YM2151 互換コア（IKAOPM）、シーケンサと AD
 
 - FM：IKAOPM（YM2151 互換、4 MHz 相当）。62.5 kHz → 46.875 kHz のリサンプラを通して I2S（PCM5102A）へ出力
 - ADPCM / PCM：PDX をチップ内蔵の 64 Mbit HyperRAM に読み込み、M3 のソフトウェアミキサで最大 8 チャンネル（MSM6258 ADPCM、PCM8 互換の 16 bit / 8 bit PCM）
-- 曲データは microSD から逐次読み込み（M3 の RAM は 8 KB）
+- 曲データは microSD から読み、曲を開くときに HyperRAM へ写して演奏（演奏中はカードにアクセスしない。M3 の RAM は 8 KB）
 - 1.3" 128×64 OLED（SH1106、I2C）、ロータリーエンコーダとスイッチで操作
+- 曲のタイトル（Shift_JIS）を 16 ドットの東雲ゴシック（太字）で表示。画面に入りきらないタイトルは横スクロール
 - ルートと 1 階層下のフォルダの `*.MDX` を再生。PDX は MDX と同じフォルダから読み込み
 
 ## ハードウェア
@@ -59,6 +60,7 @@ FPGA だけを試すときは SRAM Program でも動きます（M3 のファー�
 
 ```
 /                 ← ここに *.MDX を置いても可
+/FONT16.FNT       ← あれば曲のタイトルを日本語で表示（sd/FONT16.FNT をコピー）
 /Bosconian/       ← フォルダごとに MDX と PDX を置く
     *.MDX
     *.PDX
@@ -72,3 +74,5 @@ GNU General Public License v3.0（[LICENSE](LICENSE)）。シーケンサ（`fw/
 
 - `fpga/rtl/ikaopm/`：[IKAOPM](https://github.com/ika-musume/IKAOPM)（BSD 2-Clause、`fpga/rtl/ikaopm/LICENSE`）。BSRAM 節約のための小さな変更を加えています（`LOCAL_PATCHES.txt`）
 - `fw/fatfs/`：[FatFs](http://elm-chan.org/fsw/ff/)（ChaN、`fw/fatfs/LICENSE.txt`）
+- `sd/FONT16.FNT`：東雲ゴシック 16 ドット太字（shnmk16b / shnm8x16rb、The Electronic Font Open Laboratory、パブリックドメイン。Debian の xfonts-shinonome で入手可）を `tools/gen_font16.js` で変換したもの
+- `tools/gen_font16_ttf.js` を使うと、16 ドットのグリッドで作られた TrueType フォント（DotGothic16 など）から同じ形式の FONT16.FNT を作れます

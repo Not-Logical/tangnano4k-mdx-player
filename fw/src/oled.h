@@ -16,6 +16,9 @@ void oled_clear_row(int row);
 void oled_contrast(uint8_t level);
 void oled_power(int on);
 int  oled_present(void);                                /* 1 if found at init and still answering */
-void oled_set_yield(void (*fn)(void));                  /* hook run after every I2C transfer */
+void oled_set_yield(void (*fn)(void));
+void oled_draw_cols(int x, int row, const uint8_t *cols, int n);  /* raw columns, LSB = top */
+/* one 128-column row, shared scratch for whoever draws raw rows (main loop only) */
+extern uint8_t oled_rowbuf[128];                  /* hook run after every I2C transfer */
 
 #endif

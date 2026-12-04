@@ -320,6 +320,13 @@ void pcm_mem_read(uint32_t addr, void *buf, uint32_t len)
     irq_on();
 }
 
+void pcm_mem_write(uint32_t addr, const void *buf, uint32_t len)
+{
+    irq_off();                      /* PendSV must not move the HyperRAM address meanwhile */
+    hram_write(addr, buf, len);
+    irq_on();
+}
+
 uint32_t pcm_underruns(void)
 {
     static uint32_t last;
@@ -333,59 +340,7 @@ uint32_t pcm_underruns(void)
  * benchmark (rendering must be disabled; samples are rendered into the
  * ring but never published, so nothing reaches the DAC)
  *----------------------------------------------------------------------*/
-static void log_val(const char *name, uint32_t v, const char *unit)
-{
-    uart_puts(name);
-    uart_putdec((int32_t)v);
-    uart_puts(unit);
-}
 
-void pcm_bench(void)
-{
-    const uint32_t N = 512;
-    uint32_t t0, t1;
-
-    pcm_enable(0);
-    uart_puts("PCM bench (");
-    uart_puts(cycles_source_dwt() ? "DWT" : "SysTick");
-    uart_puts(" cycles)\n");
-
-    t0 = cycles_now();
-    for (uint32_t a = 0; a < 256u; a += CH_BUF)   /* same block size as rendering */
-        hram_read(a, ch_tab[0].buf, CH_BUF);
-    t1 = cycles_now();
-    log_val("  hram_read 8x32 B: ", t1 - t0, " cyc");
-    log_val(" = ", (t1 - t0) / 256u, " cyc/byte\n");
-
-    t0 = cycles_now();
-    render(ring_wr, N);
-    t1 = cycles_now();
-    log_val("  idle mix: ", (t1 - t0) / N, " cyc/sample\n");
-
-    for (int i = 0; i < PCM_CHANNELS; i++)
-        pcm_keyon(i, (uint32_t)i * 0x8000u, 0x8000u, PCM_FREQ_15K6, 8, 3);
-    mem_bytes = 0;
-    t0 = cycles_now();
-    render(ring_wr, N);
-    t1 = cycles_now();
-    pcm_all_off();
-    uint32_t per = (t1 - t0) / N;
-    log_val("  8ch ADPCM: ", per, " cyc/sample");
-    log_val(" (", per * 100u / (SYSCLK_HZ / PCM_RATE), "% CPU)");
-    log_val(", HRAM ", mem_bytes, " B\n");
-
-    for (int i = 0; i < PCM_CHANNELS; i++)
-        pcm_keyon(i, (uint32_t)i * 0x8000u, 0x8000u, 5, 8, 3);    /* F5: 16-bit PCM */
-    mem_bytes = 0;
-    t0 = cycles_now();
-    render(ring_wr, N);
-    t1 = cycles_now();
-    pcm_all_off();
-    per = (t1 - t0) / N;
-    log_val("  8ch PCM16: ", per, " cyc/sample");
-    log_val(" (", per * 100u / (SYSCLK_HZ / PCM_RATE), "% CPU)");
-    log_val(", HRAM ", mem_bytes, " B\n");
-}
 
 void pcm_set_boost(int x)
 {

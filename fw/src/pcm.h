@@ -45,8 +45,8 @@ void pcm_tone(uint32_t ms);         /* 880 Hz test tone through the PCM path */
 
 /* HyperRAM read that is safe while rendering runs (interrupts off; keep it short). */
 void pcm_mem_read(uint32_t addr, void *buf, uint32_t len);
+void pcm_mem_write(uint32_t addr, const void *buf, uint32_t len);  /* same, keeps PendSV out */
 uint32_t pcm_underruns(void);       /* FPGA FIFO underruns since the previous call (mod 256) */
 
-void pcm_bench(void);               /* logs HyperRAM / render cycle counts to the UART */
 
 #endif
