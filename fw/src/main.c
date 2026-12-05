@@ -36,6 +36,7 @@
 #include "sd.h"
 #include "opm.h"
 #include "mdx.h"
+#include "seq.h"
 #include "hram.h"
 #include "pcm.h"
 #include "pdx.h"
@@ -78,8 +79,10 @@ static int   num_items, sel_item;
 static char  song_path[26];     /* "DIR/FILE.MDX" from 8.3 names */
 static char  song_name[OLED_COLS * 2 + 1];
 
-static uint32_t next_tick;      /* OPM sample count of the next Timer-B tick */
 static uint32_t start_sample;
+#define END_WAIT_MS 500u        /* after a song without a loop, before the next one */
+static int      end_wait;       /* the playing song ended, waiting END_WAIT_MS */
+static uint32_t end_ms;
 static uint32_t shown_sec;
 /* PCM FIFO underruns while playing (the FPGA counter also counts while the
  * renderer is off on purpose: PDX loading, pause) */
@@ -119,24 +122,21 @@ static int same_str(const char *a, const char *b)
     return *a == *b;
 }
 
-/* Writes s over two OLED rows (cleared first). */
+/* Writes s over two OLED rows (the rest blank). */
 static void oled_puts2(int row, const char *s)
 {
     char line[OLED_COLS + 1];
-    oled_clear_row(row);
-    oled_clear_row(row + 1);
-    for (int r = 0; r < 2 && *s; r++) {
+    for (int r = 0; r < 2; r++) {
         int n = 0;
         while (*s && n < OLED_COLS) line[n++] = *s++;
         line[n] = 0;
-        oled_puts(0, row + r, line);
+        oled_line(row + r, line);
     }
 }
 
 static void show_msg(const char *s)
 {
-    oled_clear_row(6);
-    oled_puts(0, 6, s);
+    oled_line(6, s);
     uart_puts(s);
     uart_puts("\n");
 }
@@ -165,7 +165,7 @@ static void copy_sfn(char *dst, const FILINFO *f)
     copy_str(dst, f->altname[0] ? f->altname : f->fname, 12);
 }
 
-static DIR     wdir;            /* used by walk() only, never nested */
+static DIR     wdir;            /* walk() and set_view_dir(), never nested */
 static FILINFO wfno;
 static FILINFO item;            /* entry found by walk() */
 
@@ -221,11 +221,70 @@ static int view_with_dirs(void)
     return view_dir[0] == 0;
 }
 
+/* Items of the selection screen, cached in the HyperRAM when the folder is
+ * opened (one record per item, in walk() order), so moving the selection
+ * never reads the card: with many files a directory scan over the
+ * bit-banged SPI took long enough to be visible. */
+#define REC_DIR     1u
+#define REC_MDX     2u
+#define REC_NAME    47
+typedef struct {
+    uint8_t  flags;             /* REC_DIR / REC_MDX */
+    uint8_t  pad;
+    uint16_t mdx_idx;           /* MDX files before this item */
+    char     sfn[13];           /* 8.3 name */
+    char     name[REC_NAME];    /* long name, clipped */
+} view_rec_t;                   /* 64 bytes */
+#define REC_MAX     ((int)(DIR_HRAM_MAX / sizeof(view_rec_t)))
+
+static int view_get(int idx, view_rec_t *r)
+{
+    if (idx < 0 || idx >= num_items)
+        return 0;
+    pcm_mem_read(DIR_HRAM_BASE + (uint32_t)idx * sizeof *r, r, sizeof *r);
+    return 1;
+}
+
+/* Index of the MDX number nm in the list, -1 if not found. */
+static int view_find_mdx(int nm)
+{
+    view_rec_t r;
+    for (int k = 0; k < num_items; k++) {
+        pcm_mem_read(DIR_HRAM_BASE + (uint32_t)k * sizeof r, &r, 4);   /* flags, mdx_idx */
+        if ((r.flags & REC_MDX) && r.mdx_idx == nm)
+            return k;
+    }
+    return -1;
+}
+
 static void set_view_dir(const char *dir, const char *name)
 {
+    char path[14];
+    view_rec_t r;
+    int with_dirs, ni = 0, nm = 0;
+
     copy_str(view_dir, dir, 12);
     copy_str(view_dir_name, name, OLED_COLS);
-    walk(view_dir, view_with_dirs(), -1, -1, &num_items, 0);
+    with_dirs = view_with_dirs();
+    path[0] = '/';
+    copy_str(path + 1, view_dir, 12);
+    if (f_opendir(&wdir, path) == FR_OK) {
+        while (ni < REC_MAX && f_readdir(&wdir, &wfno) == FR_OK && wfno.fname[0]) {
+            int m = is_mdx(&wfno);
+            if (!m && !(with_dirs && is_subdir(&wfno)))
+                continue;
+            r.flags = m ? REC_MDX : REC_DIR;
+            r.pad = 0;
+            r.mdx_idx = (uint16_t)nm;
+            copy_sfn(r.sfn, &wfno);
+            copy_str(r.name, wfno.fname, REC_NAME - 1);
+            pcm_mem_write(DIR_HRAM_BASE + (uint32_t)ni * sizeof r, &r, sizeof r);
+            ni++;
+            if (m) nm++;
+        }
+        f_closedir(&wdir);
+    }
+    num_items = ni;
     sel_item = 0;
 }
 
@@ -254,8 +313,7 @@ static void show_header(void)
     p = put_dec(p, (uint32_t)num_songs, 3);
     while (p < line + 16) *p++ = ' ';
     put_str(p, playing ? "PLAY" : paused ? "PAUS" : "STOP");
-    oled_clear_row(0);
-    oled_puts(0, 0, line);
+    oled_line(0, line);
 }
 
 static void show_status(int force)
@@ -280,7 +338,7 @@ static void show_status(int force)
     p = put_dec(p, sec / 60u, 2);
     p = put_str(p, ":");
     put_dec(p, sec % 60u, 2);
-    oled_puts(0, 5, line);
+    oled_line(5, line);
 }
 
 static void show_folder(const char *name)
@@ -288,16 +346,14 @@ static void show_folder(const char *name)
     char line[OLED_COLS + 2];
     char *p = put_str(line, "/");
     copy_str(p, name, OLED_COLS - 1);
-    oled_clear_row(1);
-    oled_puts(0, 1, line);
+    oled_line(1, line);
 }
 
 static void show_song(void)
 {
     show_header();
     show_folder(play_dir_name);
-    oled_clear_row(2);
-    oled_puts(0, 2, num_songs ? song_name : "no *.MDX on the card");
+    oled_line(2, num_songs ? song_name : "no *.MDX on the card");
     oled_puts2(3, "");
     oled_clear_row(6);
     meter_drawn = 0;
@@ -316,8 +372,7 @@ static void show_pdx(void)
     const char *s = mdx_pdx_name();
     while (*s && *s != '.' && n < 8) { *p++ = *s++; n++; }
     put_str(p, res[-pdx_result]);
-    oled_clear_row(6);
-    oled_puts(0, 6, line);
+    oled_line(6, line);
 }
 
 static void set_ctrl(void)
@@ -436,6 +491,7 @@ static void stop(void)
 static void silence(void)
 {
     playing = 0;
+    end_wait = 0;
     mdx_close();
     if (paused) {
         paused = 0;
@@ -451,6 +507,7 @@ static void toggle_pause(void)
     if (!paused) {
         if (!playing)
             return;
+        seq_stop();
         playing = 0;
         paused = 1;
         pause_sample = OPM_SAMPLES;
@@ -459,11 +516,12 @@ static void toggle_pause(void)
     } else {
         uint32_t d = OPM_SAMPLES - pause_sample;
         start_sample += d;
-        next_tick += d;
         paused = 0;
         pcm_enable(1);
         pcm_underruns();            /* not counted while paused */
         playing = 1;
+        seq_resume(d);
+        end_ms = millis();          /* paused during the end wait: wait again */
         uart_puts("  resume\n");
     }
     set_ctrl();
@@ -476,6 +534,7 @@ static void start(void)
 {
     static const char *const err_name[] = {
         "", "open error", "SD read error", "not an MDX file", "LZX: unsupported",
+        "file too large",
     };
     silence();
     browsing = 0;
@@ -517,8 +576,7 @@ static void start(void)
     show_title(1);
     pdx_result = PDX_OK;
     if (mdx_pdx_name()[0]) {
-        oled_clear_row(6);
-        oled_puts(0, 6, "PDX loading...");
+        oled_line(6, "PDX loading...");
         uint32_t t0 = millis();
         pdx_result = pdx_load(mdx_pdx_name(), song_path);
         uart_puts("  pdx load: ");
@@ -537,10 +595,10 @@ static void start(void)
     show_pdx();
 
     start_sample = OPM_SAMPLES + LEAD_IN;
-    next_tick = start_sample;
     pcm_underruns();                        /* baseline: PDX copy not counted */
     urun_sec = 0;
     playing = 1;
+    seq_start(start_sample);                /* ticks run in PendSV from now on */
     set_ctrl();
     show_header();
     show_status(1);
@@ -569,40 +627,35 @@ static void step_song(int d)
 static void show_browse(void)
 {
     char line[OLED_COLS * 2 + 2];
-    int dummy;
-    int ok = num_items && walk(view_dir, view_with_dirs(), sel_item, -1, &dummy, 0);
-    int is_dir = ok && (item.fattrib & AM_DIR);
+    view_rec_t r;
+    int ok = view_get(sel_item, &r);
+    int is_dir = ok && (r.flags & REC_DIR);
 
     char *p = put_str(line, "SEL ");
     p = put_dec(p, (uint32_t)(num_items ? sel_item + 1 : 0), 3);
     p = put_str(p, "/");
     put_dec(p, (uint32_t)num_items, 3);
-    oled_clear_row(0);
-    oled_puts(0, 0, line);
+    oled_line(0, line);
     show_folder(view_dir_name);
 
     if (ok) {
         p = line;
-        copy_str(p, item.fname, OLED_COLS * 2 - 1);
+        copy_str(p, r.name, OLED_COLS * 2 - 1);
         if (is_dir) {
             while (*p) p++;
             put_str(p, "/");
         }
-        oled_clear_row(2);
-        oled_puts(0, 2, line);      /* clipped at the right edge */
+        oled_line(2, line);      /* clipped at the right edge */
     } else {
-        oled_clear_row(2);
-        oled_puts(0, 2, "(empty)");
+        oled_line(2, "(empty)");
     }
     oled_puts2(3, "");
 
     p = put_str(line, !ok ? "" : is_dir ? "SW4:open" : "SW4:play");
     if (view_dir[0])
         put_str(p, ok ? "  SW5:root" : "SW5:root");
-    oled_clear_row(6);
-    oled_puts(0, 6, line);
+    oled_line(6, line);
     show_status(1);
-    meter_drawn = 0;
 }
 
 /* Enters selection mode; in the playing folder the playing song is selected. */
@@ -612,9 +665,9 @@ static void begin_browse(void)
         return;
     browsing = 1;
     if (same_str(view_dir, play_dir) && num_songs) {
-        int ni;
-        walk(view_dir, view_with_dirs(), -1, cur_song, &ni, 0);
-        sel_item = ni;
+        int k = view_find_mdx(cur_song);
+        if (k >= 0)
+            sel_item = k;
     }
 }
 
@@ -654,16 +707,15 @@ static void browse(int d)
 static void open_folder(void)
 {
     char sfn[13], name[OLED_COLS + 1];
-    int dummy;
+    view_rec_t r;
     if (!browsing) {                /* first press only shows the selection */
         begin_browse();
         touch_browse();
         return;
     }
-    if (num_items && walk(view_dir, view_with_dirs(), sel_item, -1, &dummy, 0) &&
-        (item.fattrib & AM_DIR)) {
-        copy_sfn(sfn, &item);
-        copy_str(name, item.fname, OLED_COLS);
+    if (view_get(sel_item, &r) && (r.flags & REC_DIR)) {
+        copy_str(sfn, r.sfn, 12);
+        copy_str(name, r.name, OLED_COLS);
         set_view_dir(sfn, name);
         uart_puts("open ");
         uart_puts(name);
@@ -680,13 +732,9 @@ static void folder_up(void)
     if (view_dir[0]) {
         copy_str(from, view_dir, 12);
         set_view_dir("", "");
-        for (int k = 0; k < num_items; k++) {
-            int dummy;
-            char sfn[13];
-            if (!walk("", 1, k, -1, &dummy, 0))
-                break;
-            copy_sfn(sfn, &item);
-            if ((item.fattrib & AM_DIR) && same_str(sfn, from)) {
+        view_rec_t r;
+        for (int k = 0; view_get(k, &r); k++) {
+            if ((r.flags & REC_DIR) && same_str(r.sfn, from)) {
                 sel_item = k;
                 break;
             }
@@ -698,38 +746,23 @@ static void folder_up(void)
 /* SW4: play the selected song (or open the selected folder). */
 static void play_selected(void)
 {
-    int nm;
+    view_rec_t r;
     if (!browsing) {                /* first press only shows the selection */
         begin_browse();
         touch_browse();
         return;
     }
-    if (!num_items || !walk(view_dir, view_with_dirs(), sel_item, -1, 0, &nm))
+    if (!view_get(sel_item, &r))
         return;
-    if (item.fattrib & AM_DIR) {
+    if (r.flags & REC_DIR) {
         open_folder();
         return;
     }
     silence();
     if (!same_str(view_dir, play_dir))
         set_play_dir(view_dir, view_dir_name);
-    cur_song = nm;                  /* MDX files before the selected item */
+    cur_song = r.mdx_idx;           /* MDX files before the selected item */
     start();
-}
-
-/* Runs all Timer-B ticks that are due. Falls back in step after a long stall
- * (card access, display update) instead of racing to catch up. */
-static void run_ticks(void)
-{
-    for (int n = 0; n < 8; n++) {
-        uint32_t now = OPM_SAMPLES;
-        if ((int32_t)(now - next_tick) < 0)
-            return;
-        mdx_tick();
-        next_tick += mdx_tick_samples();
-    }
-    if ((int32_t)(OPM_SAMPLES - next_tick) > (int32_t)(OPM_RATE / 10u))
-        next_tick = OPM_SAMPLES;
 }
 
 /*------------------------------------------------------------------------
@@ -752,12 +785,17 @@ static uint32_t key_events(void)
     return ev;
 }
 
-/* Runs the sequencer while the OLED is being drawn, so screen updates
- * (key presses, browsing) do not delay the music. */
-static void play_yield(void)
+/* Splash screen: "  loading font  NN%" on row 6. Only the 4 characters of
+ * the number are sent, so the 100 updates cost little transfer time. */
+static void font_progress(uint32_t pct)
 {
-    if (playing)
-        run_ticks();
+    char s[5];
+    char *p = s;
+    if (pct < 100u) *p++ = ' ';
+    if (pct < 10u)  *p++ = ' ';
+    p = put_dec(p, pct, 1);
+    put_str(p, "%");
+    oled_puts(15, 6, s);
 }
 
 /* Lists the folders on the UART and picks the first folder with songs
@@ -821,8 +859,16 @@ int main(void)
             }
         uart_puts(found ? "\n" : " none\n");
     }
-    oled_set_yield(play_yield);
-    oled_clear();
+    /* splash screen until the first song screen replaces it (loading
+     * FONT16.FNT into the HyperRAM takes a while) */
+    oled_line(0, "");
+    oled_line(1, "     MDX Player");
+    oled_line(2, "  with FPGA-YM2151");
+    oled_line(3, "");
+    oled_line(4, "    Please wait.");
+    oled_line(5, "");
+    oled_line(6, "");
+    oled_line(7, "");
 
     if (opm_init() != 0) {
         show_msg("OPM bridge missing");
@@ -832,6 +878,7 @@ int main(void)
 
     /* HyperRAM self-test, then start the PCM path and beep through it
      * (verifies the FPGA PCM FIFO + mixer on the hardware). */
+    oled_line(6, "  checking HyperRAM");
     if (hram_init() >= 0) {
         uint32_t e = hram_test(64u * 1024u);
         uart_puts("HRAM: 64 KB test, errors ");
@@ -846,13 +893,15 @@ int main(void)
 
     int total = 0;
     num_songs = 0;
+    oled_line(6, "  reading SD card");
     if (sd_init() == SD_NONE) {
         show_msg("no SD card");
     } else if (f_mount(&fs, "", 1) != FR_OK) {
         show_msg("FAT mount error");
     } else {
         total = find_songs();
-        int fr = kfont_load();
+        oled_line(6, "  loading font");
+        int fr = kfont_load(font_progress);
         uart_puts(fr == 0 ? "font: FONT16.FNT loaded\n" : fr == -1 ? "font: no FONT16.FNT (ASCII titles)\n" : "font: FONT16.FNT broken\n");
     }
     set_view_dir(play_dir, play_dir_name);
@@ -889,12 +938,18 @@ int main(void)
             }
         }
         if (playing) {
-            run_ticks();
             if (mdx_ended()) {
                 if (mdx_io_error()) {
                     end_browse();
                     stop();
                     show_msg("SD read error");
+                } else if (!mdx_faded() && !end_wait) {
+                    /* song without a loop ended: let the last notes ring
+                     * out for a moment before the next song cuts them */
+                    end_wait = 1;
+                    end_ms = millis();
+                } else if (end_wait && (uint32_t)(millis() - end_ms) < END_WAIT_MS) {
+                    /* waiting */
                 } else {
                     uart_puts("  end\n");
                     int b = browsing, sel = sel_item;

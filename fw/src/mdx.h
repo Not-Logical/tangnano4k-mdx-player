@@ -5,10 +5,11 @@
 
 /* MDX (MXDRV) sequencer for the YM2151.
  *
- * The EMPU has only 8 KB of SRAM, so the MDX file is never loaded as a whole:
- * it stays open on the SD card and every track reads its data through its own
- * small window buffer (re-filled with f_lseek/f_read when the track moves out
- * of it). Voices are read from the file when an @ command selects them.
+ * The EMPU has only 8 KB of SRAM: mdx_open() copies the MDX file to the
+ * HyperRAM and every track reads its data through its own small window
+ * buffer (re-filled from the HyperRAM when the track moves out of it).
+ * Voices are read when an @ command selects them. mdx_tick() runs in the
+ * PendSV handler (see seq.h) and never touches the SD card.
  *
  * Behaviour follows MXDRV as documented/implemented by mdxtools
  * (ext/mdxtools/mdx_driver.c). ADPCM tracks (P..W, up to 8 with PCM8) play
@@ -23,6 +24,7 @@ enum mdx_err {
     MDX_ERR_IO,         /* read error on the card */
     MDX_ERR_FORMAT,     /* header broken (no title terminator / PDX name) */
     MDX_ERR_LZX,        /* LZX-compressed MDX: not supported */
+    MDX_ERR_SIZE,       /* larger than MDX_HRAM_MAX */
 };
 
 int  mdx_open(const char *path);        /* parse header, reset OPM state; returns enum mdx_err */
@@ -33,6 +35,7 @@ uint32_t mdx_tick_samples(void);        /* length of one tick in OPM samples (62
 
 int  mdx_ended(void);                   /* all tracks finished or fade-out completed */
 int  mdx_io_error(void);                /* the card stopped answering during playback */
+int  mdx_faded(void);                   /* a fade-out was started (looping song) */
 void mdx_fadeout(int rate);             /* start a fade-out (ignored if already fading) */
 void mdx_set_max_loops(int loops);      /* fade out after this many loops (default 2, 0 = forever) */
 

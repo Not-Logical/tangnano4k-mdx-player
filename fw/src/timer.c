@@ -2,10 +2,11 @@
 #include "hw.h"
 #include "pcm.h"
 #include "encoder.h"
+#include "seq.h"
 
 /* SysTick runs at the PCM rate (15.625 kHz = 36 MHz / 2304, 64 us per tick):
- * it feeds the FPGA PCM FIFO, samples the rotary encoder and derives the
- * millisecond counter. */
+ * it feeds the FPGA PCM FIFO, samples the rotary encoder, triggers due
+ * sequencer ticks and derives the millisecond counter. */
 #define TICK_CYCLES     (SYSCLK_HZ / PCM_RATE)     /* 2304 */
 
 static volatile uint32_t ms_ticks;
@@ -22,6 +23,7 @@ void SysTick_Handler(void)
         ms_ticks++;
     }
     pcm_isr();
+    seq_isr();
     enc_isr(OPM_STATUS);
 }
 

@@ -11,7 +11,8 @@
 
 #define KFONT_VIEW_PX   128
 
-int  kfont_load(void);          /* 0 = font loaded, -1 = no file, < -1 = bad file */
+int  kfont_load(void (*progress)(uint32_t pct));  /* 0 = font loaded, -1 = no file, < -1 = bad file;
+                                                    progress (may be 0) gets 0..100 % while copying */
 int  kfont_ok(void);
 
 /* Width in pixels of text[0..len) (read through get). */

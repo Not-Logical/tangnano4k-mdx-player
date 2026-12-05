@@ -5,6 +5,7 @@
 #include "timer.h"
 #include "uart.h"
 #include "pcm_tab.h"
+#include "seq.h"
 #include <arm_acle.h>
 
 #define RING_SIZE   128u            /* 8.2 ms at 15.625 kHz */
@@ -36,6 +37,7 @@ static volatile int enabled;
 static volatile uint32_t tone_left, tone_half;   /* samples left, length of note 2 */
 static uint32_t tone_step1, tone_step2;
 static volatile int32_t boost = PCM_BOOST_DEFAULT;     /* output gain of the PCM mix */
+static volatile int32_t fade_mul = 256;    /* fade-out gain, 256 = 1.0 */
 static uint32_t tone_ph;
 static uint32_t mem_bytes;                  /* benchmark statistics */
 
@@ -99,7 +101,7 @@ static void mix_adpcm(pcm_ch_t *c, uint32_t n)
     const uint32_t step = c->step;
     int32_t smp = c->smp;
     uint32_t idx = c->index, nib = c->nib, hold = c->hold;
-    const int32_t g = c->gain;
+    const int32_t g = (c->gain * fade_mul) >> 8;   /* fade-out on top of the PCM8 volume */
     int32_t *pl = (c->pan & 1u) ? acc_l : 0;
     int32_t *pr = (c->pan & 2u) ? acc_r : 0;
 
@@ -141,7 +143,7 @@ static void mix_pcm(pcm_ch_t *c, uint32_t n)
     uint32_t frac = c->frac;
     const uint32_t step = c->step;
     int32_t out = c->out;
-    const int32_t g = c->gain;
+    const int32_t g = (c->gain * fade_mul) >> 8;   /* fade-out on top of the PCM8 volume */
     const int m16 = c->mode == MODE_PCM16;
     int32_t *pl = (c->pan & 1u) ? acc_l : 0;
     int32_t *pr = (c->pan & 2u) ? acc_r : 0;
@@ -236,12 +238,16 @@ void pcm_isr(void)
         SCB_ICSR = SCB_ICSR_PENDSVSET;
 }
 
+/* Sequencer ticks first (they may key PCM channels on), and again between
+ * chunks so a tick that falls due during a long render is not held back. */
 void PendSV_Handler(void)
 {
+    seq_poll();
     while (enabled && ring_free() >= CHUNK) {
         uint32_t wr = ring_wr;
         render(wr, CHUNK);
         ring_wr = (wr + CHUNK) & RING_MASK;
+        seq_poll();
     }
 }
 
@@ -301,6 +307,19 @@ void pcm_set_vol(int ch, int vol)
 {
     if ((unsigned)ch < PCM_CHANNELS)
         ch_tab[ch].gain = vol_tab[vol & 15];
+}
+
+/* Fade-out attenuation in OPM TL steps (0.75 dB), the same steps the FM
+ * fade adds to the carrier TL: 8 steps = 6 dB = half, 72 steps = silent. */
+void pcm_set_fade(int att)
+{
+    static const uint8_t frac[8] = { 255, 235, 215, 197, 181, 166, 152, 140 };
+    if (att <= 0)
+        fade_mul = 256;
+    else if (att >= 72)
+        fade_mul = 0;
+    else
+        fade_mul = frac[att & 7] >> (att >> 3);
 }
 
 void pcm_set_pan(int ch, int pan)

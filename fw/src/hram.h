@@ -18,6 +18,10 @@
 /* 16-pixel Shift_JIS font (FONT16.FNT, 286864 bytes) just below the MDX */
 #define FONT_HRAM_MAX   (512u * 1024u)
 #define FONT_HRAM_BASE  (MDX_HRAM_BASE - FONT_HRAM_MAX)
+/* item list of the folder on the selection screen (main.c), below the font */
+#define DIR_HRAM_MAX    (64u * 1024u)
+#define DIR_HRAM_BASE   (FONT_HRAM_BASE - DIR_HRAM_MAX)
+/* the PDX may use everything below DIR_HRAM_BASE */
 
 int  hram_init(void);           /* reset + write latency calibration; 0 = OK */
 void hram_read(uint32_t addr, void *buf, uint32_t len);

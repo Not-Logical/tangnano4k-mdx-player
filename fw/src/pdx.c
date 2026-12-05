@@ -58,7 +58,7 @@ int pdx_load(const char *name, const char *song_path)
         return PDX_ERR_OPEN;
     }
     uint32_t size = (uint32_t)f_size(&f);
-    if (size < PDX_SAMPLES * 8u || size > FONT_HRAM_BASE) {  /* font and MDX live above */
+    if (size < PDX_SAMPLES * 8u || size > DIR_HRAM_BASE) {   /* folder list, font and MDX live above */
         f_close(&f);
         pcm_enable(1);
         return PDX_ERR_SIZE;

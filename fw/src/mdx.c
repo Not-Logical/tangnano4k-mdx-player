@@ -1,4 +1,4 @@
-/* MDX sequencer, streaming from the SD card. See mdx.h. */
+/* MDX sequencer, playing from a HyperRAM copy of the file. See mdx.h. */
 #include <string.h>
 #include "mdx.h"
 #include "opm.h"
@@ -6,6 +6,7 @@
 #include "pcm.h"
 #include "pdx.h"
 #include "hram.h"
+#include "seq.h"
 
 /*------------------------------------------------------------------------
  * File access: per-track window buffers
@@ -24,26 +25,23 @@ static int      in_hram;        /* the whole file is in the HyperRAM (SD file cl
 static uint32_t file_size;
 static int      io_err;
 
+/* Windows are filled from the HyperRAM only: the sequencer runs in the
+ * PendSV handler and must never touch the card (FatFs is used by the main
+ * loop meanwhile). */
 static int win_fill(win_t *w, uint32_t ofs)
 {
-    UINT br = 0;
     w->len = 0;
-    if (in_hram) {                  /* normal case: no card access while playing */
-        uint32_t n = ofs < file_size ? file_size - ofs : 0;
-        if (n > WIN_SIZE)
-            n = WIN_SIZE;
-        pcm_mem_read(MDX_HRAM_BASE + ofs, w->buf, n);
-        w->base = ofs;
-        w->len = n;
-        return n ? 0 : -1;
-    }
-    if (f_lseek(&fil, ofs) != FR_OK || f_read(&fil, w->buf, WIN_SIZE, &br) != FR_OK) {
+    if (!in_hram) {
         io_err = 1;
         return -1;
     }
+    uint32_t n = ofs < file_size ? file_size - ofs : 0;
+    if (n > WIN_SIZE)
+        n = WIN_SIZE;
+    pcm_mem_read(MDX_HRAM_BASE + ofs, w->buf, n);
     w->base = ofs;
-    w->len = br;
-    return br ? 0 : -1;
+    w->len = n;
+    return n ? 0 : -1;
 }
 
 static uint8_t win_rd8(win_t *w, uint32_t ofs)
@@ -161,7 +159,8 @@ static uint32_t title_len;
 static char     title_ascii[44];
 static char     pdx_name[16];
 
-static win_t    hdr;                /* header / voice reads */
+static win_t    hdr;                /* header / voice reads (sequencer side) */
+static win_t    twin;               /* title reads by the main loop (display, UART) */
 
 /*------------------------------------------------------------------------
  * OPM helpers
@@ -369,11 +368,13 @@ static void meter_on(int ch, int att)
 
 void mdx_meter(uint8_t *peak, uint32_t *keys, uint32_t *hits)
 {
+    __asm volatile ("cpsid i" ::: "memory");    /* the sequencer runs in PendSV */
     for (int i = 0; i < 16; i++)
         peak[i] = meter_peak[i];
     *keys = meter_keys;
     *hits = meter_hits;
     meter_hits = 0;
+    __asm volatile ("cpsie i" ::: "memory");
 }
 
 static void note_on(int ch)
@@ -384,7 +385,7 @@ static void note_on(int ch)
         if (t->note >= 0 && pdx_sample(t->note, &a, &l))
         {
             pcm_keyon(ch - 8, a, l, t->adpcm_freq,
-                      adpcm_volume(t->opm_volume + fade_value), t->pan);
+                      adpcm_volume(t->opm_volume), t->pan);   /* fade: pcm_set_fade() */
             meter_on(ch, t->opm_volume + fade_value);
         }
         return;
@@ -440,9 +441,9 @@ static void set_fm_volume(int ch, track_t *t)
 {
     t->opm_volume = volume_to_opm(t->volume);
     if (ch < 8 && t->has_voice)
-        set_tl(ch, t, t->opm_volume);
+        set_tl(ch, t, t->opm_volume + fade_value);
     else if (ch >= 8)
-        pcm_set_vol(ch - 8, adpcm_volume(t->opm_volume + fade_value));
+        pcm_set_vol(ch - 8, adpcm_volume(t->opm_volume));
 }
 
 static void loop_reached(track_t *t)
@@ -736,8 +737,6 @@ static void track_tick(int ch)
         }
         if (t->has_voice)
             set_tl(ch, t, vol);
-    } else if (fade_value) {
-        pcm_set_vol(ch - 8, adpcm_volume(t->opm_volume + fade_value));
     }
 
     /* A loop without any rest or note would never advance time: give up on
@@ -761,6 +760,7 @@ void mdx_tick(void)
             ended = 1;
             return;
         }
+        pcm_set_fade(fade_value);   /* PCM follows the FM fade step by step */
     }
     for (int i = 0; i < num_tracks; i++)
         track_tick(i);
@@ -799,6 +799,7 @@ int mdx_open(const char *path)
     for (int k = 0; k < MDX_MAX_TRACKS; k++)
         track_reset(&trk[k]);
     hdr.len = 0;
+    twin.len = 0;
 
     if (f_open(&fil, path, FA_READ) != FR_OK)
         return MDX_ERR_OPEN;
@@ -806,10 +807,14 @@ int mdx_open(const char *path)
     file_size = (uint32_t)f_size(&fil);
 
     /* Copy the whole file to the HyperRAM, then read only from there: the
-     * card is bit-banged and many tracks reading at once (song start)
-     * used to stall the sequencer. Larger files fall back to streaming. */
+     * sequencer runs in an interrupt handler and cannot use the card.
+     * Real MDX files are far smaller (16-bit offsets). */
     in_hram = 0;
-    if (file_size <= MDX_HRAM_MAX) {
+    if (file_size > MDX_HRAM_MAX) {
+        mdx_close();
+        return MDX_ERR_SIZE;
+    }
+    {
         uint8_t tmp[64];
         uint32_t a = 0;
         while (a < file_size) {
@@ -966,6 +971,7 @@ fmt_fail:
 
 void mdx_close(void)
 {
+    seq_stop();                     /* no tick may run while we reset the state */
     if (file_open) {
         if (!in_hram)
             f_close(&fil);
@@ -974,6 +980,7 @@ void mdx_close(void)
         opm_init_regs();            /* silence everything */
     }
     pcm_all_off();
+    pcm_set_fade(0);
     meter_keys = 0;
     ended = 1;
 }
@@ -989,6 +996,7 @@ uint32_t mdx_tick_samples(void)
 
 int mdx_ended(void)             { return ended; }
 int mdx_io_error(void)          { return io_err; }
+int mdx_faded(void)             { return fade_rate != 0; }
 const char *mdx_title_ascii(void) { return title_ascii; }
 const char *mdx_pdx_name(void)  { return pdx_name; }
 int mdx_num_tracks(void)        { return num_tracks; }
@@ -1022,7 +1030,7 @@ void mdx_title_raw(void (*put)(char c))
     if (!file_open)
         return;
     for (uint32_t k = 0; k < title_len; k++)
-        put((char)win_rd8(&hdr, k));
+        put((char)win_rd8(&twin, k));
 }
 
 uint32_t mdx_title_len(void)
@@ -1032,5 +1040,5 @@ uint32_t mdx_title_len(void)
 
 int mdx_title_byte(uint32_t k)
 {
-    return win_rd8(&hdr, k);
+    return win_rd8(&twin, k);
 }

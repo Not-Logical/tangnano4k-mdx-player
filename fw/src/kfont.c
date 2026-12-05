@@ -11,11 +11,11 @@
 
 static int loaded;
 
-int kfont_load(void)
+int kfont_load(void (*progress)(uint32_t pct))
 {
     static FIL f;
     uint8_t tmp[64];
-    uint32_t a = 0;
+    uint32_t a = 0, shown = 101u;
 
     loaded = 0;
     if (f_open(&f, "/FONT16.FNT", FA_READ) != FR_OK)
@@ -36,6 +36,13 @@ int kfont_load(void)
         }
         pcm_mem_write(FONT_HRAM_BASE + a, tmp, br);
         a += br;
+        if (progress) {
+            uint32_t pct = a * 100u / FNT_SIZE;     /* a <= 286864: no overflow */
+            if (pct != shown) {
+                shown = pct;
+                progress(pct);
+            }
+        }
     }
     f_close(&f);
     loaded = 1;

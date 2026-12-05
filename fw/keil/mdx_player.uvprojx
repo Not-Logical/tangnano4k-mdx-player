@@ -316,6 +316,7 @@
           <Files>
             <File><FileName>main.c</FileName><FileType>1</FileType><FilePath>..\src\main.c</FilePath></File>
             <File><FileName>mdx.c</FileName><FileType>1</FileType><FilePath>..\src\mdx.c</FilePath></File>
+            <File><FileName>seq.c</FileName><FileType>1</FileType><FilePath>..\src\seq.c</FilePath></File>
             <File><FileName>pdx.c</FileName><FileType>1</FileType><FilePath>..\src\pdx.c</FilePath></File>
           </Files>
         </Group>

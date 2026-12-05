@@ -34,6 +34,9 @@ void pcm_keyoff(int ch);
 void pcm_all_off(void);
 void pcm_set_vol(int ch, int vol);  /* PCM8 volume 0..15 (MXDRV/PCM8 gain table) */
 void pcm_set_pan(int ch, int pan);
+/* Fade-out of the whole PCM mix in OPM TL steps (0.75 dB, 0 = off, >= 72
+ * silent); unlike the PCM8 volume table it really reaches silence. */
+void pcm_set_fade(int att);
 /* Output gain of the whole PCM mix (x1..x8, saturating), on top of the PCM8
  * volume table; balances ADPCM against the OPM. */
 #define PCM_BOOST_DEFAULT 6

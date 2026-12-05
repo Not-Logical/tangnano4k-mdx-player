@@ -16,10 +16,8 @@ static uint8_t oled_addr = 0x3Cu;   /* 0x3D is tried too (address jumper) */
 
 uint8_t oled_rowbuf[128];
 static int present;                     /* 0: no display, all drawing is skipped */
-static void (*yield_fn)(void);          /* called after every transfer (sequencer) */
 static int fails;
 
-void oled_set_yield(void (*fn)(void)) { yield_fn = fn; }
 int  oled_present(void) { return present; }
 
 static int xfer(uint8_t ctrl, const uint8_t *d, uint32_t n)
@@ -31,8 +29,6 @@ static int xfer(uint8_t ctrl, const uint8_t *d, uint32_t n)
         present = 0;                    /* display gone: stop wasting time */
     else if (r == 0)
         fails = 0;
-    if (yield_fn)
-        yield_fn();
     return r;
 }
 
@@ -87,14 +83,49 @@ int oled_init(void)
     return 0;
 }
 
+/* Signature of the text line on each row (0 = unknown: drawn some other
+ * way). oled_line() skips a row that already shows the same text. */
+static uint32_t row_sig[OLED_ROWS];
+
+/* 6x8 glyphs of up to max characters of s into buf; returns the bytes. */
+static int render_text(uint8_t *buf, const char *s, int max, uint8_t xor_mask)
+{
+    int n = 0;
+    while (*s && max-- > 0) {
+        uint8_t ch = (uint8_t)*s++;
+        if (ch < 0x20 || ch > 0x7F)
+            ch = '?';
+        const uint8_t *g = font6x8[ch - 0x20];
+        for (int i = 0; i < 6; i++)
+            buf[n++] = (uint8_t)(g[i] ^ xor_mask);
+    }
+    return n;
+}
+
+void oled_line(int row, const char *s)
+{
+    if (!present || row < 0 || row >= OLED_ROWS)
+        return;
+    uint32_t h = 2166136261u;           /* FNV-1a of the space padded line */
+    const char *p = s;
+    for (int i = 0; i < OLED_COLS; i++) {
+        uint8_t ch = *p ? (uint8_t)*p++ : (uint8_t)' ';
+        h = (h ^ ch) * 16777619u;
+    }
+    h |= 1u;
+    if (row_sig[row] == h)
+        return;
+    uint8_t *buf = oled_rowbuf;         /* main loop only, like every user */
+    int n = render_text(buf, s, OLED_COLS, 0x00);
+    while (n < 128)
+        buf[n++] = 0;                   /* blank rest, incl. the 2 columns past the text */
+    goto_xy(0, row);
+    row_sig[row] = xfer(CTRL_DATA, buf, 128) == 0 ? h : 0u;
+}
+
 void oled_clear_row(int row)
 {
-    if (!present)
-        return;
-    static const uint8_t zero[16] = { 0 };
-    goto_xy(0, row);
-    for (int i = 0; i < 128 / 16; i++)
-        xfer(CTRL_DATA, zero, sizeof zero);
+    oled_line(row, "");
 }
 
 void oled_clear(void)
@@ -106,19 +137,12 @@ void oled_clear(void)
 static void put_text(int col, int row, const char *s, uint8_t xor_mask)
 {
     uint8_t buf[OLED_COLS * 6];
-    int n = 0;
     if (!present)
         return;
     if (row < 0 || row >= OLED_ROWS || col < 0 || col >= OLED_COLS)
         return;
-    while (*s && col + n / 6 < OLED_COLS) {
-        uint8_t ch = (uint8_t)*s++;
-        if (ch < 0x20 || ch > 0x7F)
-            ch = '?';
-        const uint8_t *g = font6x8[ch - 0x20];
-        for (int i = 0; i < 6; i++)
-            buf[n++] = (uint8_t)(g[i] ^ xor_mask);
-    }
+    int n = render_text(buf, s, OLED_COLS - col, xor_mask);
+    row_sig[row] = 0;
     goto_xy(col * 6, row);
     xfer(CTRL_DATA, buf, (uint32_t)n);
 }
@@ -142,6 +166,7 @@ void oled_draw_cols(int x, int row, const uint8_t *cols, int n)
 {
     if (!present || row < 0 || row >= OLED_ROWS)
         return;
+    row_sig[row] = 0;
     goto_xy(x, row);
     xfer(CTRL_DATA, cols, (uint32_t)n);
 }
