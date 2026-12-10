@@ -312,7 +312,7 @@ static void show_header(void)
     p = put_str(p, "/");
     p = put_dec(p, (uint32_t)num_songs, 3);
     while (p < line + 16) *p++ = ' ';
-    put_str(p, playing ? "PLAY" : paused ? "PAUS" : "STOP");
+    put_str(p, playing ? "PLAY" : paused ? "PAUSE" : "STOP");
     oled_line(0, line);
 }
 
@@ -464,7 +464,7 @@ static void meter_update(void)
         for (int x = 0; x < 6; x++) p[x] = m;
         p[6] = p[7] = 0;
     }
-    oled_draw_cols(0, 7, oled_rowbuf, 128);
+    oled_draw_cols(0, 7, oled_rowbuf, 126);     /* 126: see KFONT_VIEW_PX */
     meter_drawn = 1;
 }
 
@@ -677,6 +677,9 @@ static void end_browse(void)
     if (!browsing)
         return;
     browsing = 0;
+    /* forget the browsing: the next turn starts at the playing song again */
+    if (!same_str(view_dir, play_dir))
+        set_view_dir(play_dir, play_dir_name);
     load_song(cur_song);
     show_song();
     if (playing || paused) {
@@ -842,10 +845,14 @@ int main(void)
     uart_init(115200);
     uart_puts("\nTang Nano 4K MDX player\n");
 
-    if (oled_init() != 0) {
+    /* some modules answer only some time after power-up: retry ~0.5 s */
+    int oe;
+    for (int t = 0; (oe = oled_init()) != 0 && t < 20; t++)
+        delay_ms(25);
+    if (oe != 0) {
         /* diagnostics: line levels with both released, then a bus scan */
         uint32_t l = i2c_lines();
-        uart_puts("OLED: no ACK at 0x3C/0x3D. idle SCL=");
+        uart_puts(oe == -2 ? "OLED: init command not ACKed. idle SCL=" : "OLED: no ACK at 0x3C/0x3D. idle SCL=");
         uart_putdec((int32_t)(l & 1u));
         uart_puts(" SDA=");
         uart_putdec((int32_t)((l >> 1) & 1u));
